@@ -1,0 +1,97 @@
+name: CI and gem deployment
+
+# Runs when a PR is merged into main or a commit is pushed to main (a merge is a
+# push to main). Tests, lint, and the security audit must all pass before the
+# gem is published.
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Run tests
+        run: bundle exec rake spec
+
+  lint:
+    name: Standard Ruby
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Lint with Standard Ruby
+        run: bundle exec standardrb
+
+  audit:
+    name: Bundler audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Audit dependencies for known CVEs
+        run: bundle exec bundle-audit check --update
+
+  deploy:
+    name: Build and publish gem
+    needs: [test, lint, audit]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Read gem version
+        id: gem
+        run: echo "version=$(ruby -e 'require_relative "lib/svg_sentinel/version"; print SvgSentinel::VERSION')" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether this version is already on RubyGems
+        id: check
+        env:
+          VERSION: ${{ steps.gem.outputs.version }}
+        run: |
+          if ! printf '%s' "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::Unexpected version string: $VERSION"
+            exit 1
+          fi
+          status=$(curl -s -o /dev/null -w "%{http_code}" "https://rubygems.org/api/v2/rubygems/svg_sentinel/versions/${VERSION}.json")
+          if [ "$status" = "200" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::svg_sentinel ${VERSION} is already published; skipping deploy. Bump the version to release."
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build gem
+        if: steps.check.outputs.publish == 'true'
+        run: gem build svg_sentinel.gemspec
+
+      - name: Publish to RubyGems
+        if: steps.check.outputs.publish == 'true'
+        run: |
+          mkdir -p "$HOME/.gem"
+          touch "$HOME/.gem/credentials"
+          chmod 0600 "$HOME/.gem/credentials"
+          printf -- "---\n:rubygems_api_key: %s\n" "$GEM_HOST_API_KEY" > "$HOME/.gem/credentials"
+          gem push ./*.gem
+        env:
+          GEM_HOST_API_KEY: ${{ secrets.RUBYGEMS_AUTH_TOKEN }}

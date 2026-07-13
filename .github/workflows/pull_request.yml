@@ -1,0 +1,82 @@
+name: Pull request
+
+on:
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ["3.1", "3.2", "3.3"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - name: Run tests
+        run: bundle exec rake spec
+
+  lint:
+    name: Standard Ruby
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Lint with Standard Ruby
+        run: bundle exec standardrb
+
+  audit:
+    name: Bundler audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Audit dependencies for known CVEs
+        run: bundle exec bundle-audit check --update
+
+  build:
+    name: Build gem
+    needs: [test, lint, audit]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Build gem
+        run: gem build svg_sentinel.gemspec
+
+  # A single, stable check to require in branch protection. It passes only when
+  # tests, Standard Ruby, and bundler-audit all succeed, so one required status
+  # check gates merging into main (the matrix expands the test job into several
+  # per-version checks, which are awkward to require individually).
+  ci:
+    name: CI passed
+    needs: [test, lint, audit]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require tests, lint, and audit to pass
+        env:
+          TEST: ${{ needs.test.result }}
+          LINT: ${{ needs.lint.result }}
+          AUDIT: ${{ needs.audit.result }}
+        run: |
+          echo "test=$TEST lint=$LINT audit=$AUDIT"
+          if [ "$TEST" != "success" ] || [ "$LINT" != "success" ] || [ "$AUDIT" != "success" ]; then
+            echo "::error::One or more required checks did not pass"
+            exit 1
+          fi

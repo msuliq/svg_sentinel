@@ -1,0 +1,147 @@
+# A catalogue of known SVG XSS / injection vectors and a handful of benign
+# controls. Each entry drives one example in corpus_spec.rb, and - when a
+# rendering oracle is wired up via SVG_SENTINEL_ORACLE - the same corpus is
+# cross-checked against what a real renderer would execute.
+#
+# Fields:
+#   name     human label
+#   svg      the input
+#   expect   "safe" or "unsafe" (SvgSentinel.safe? verdict)
+#   context  optional rendering context (inline default)
+#   profile  optional profile (strict default)
+#   executes optional: true if a browser would run script for this input when
+#            inlined; used by the differential-oracle harness.
+
+# --- scripting -------------------------------------------------------------
+- name: script element
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+  expect: unsafe
+  executes: true
+
+- name: onload handler on root
+  svg: '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'
+  expect: unsafe
+  executes: true
+
+- name: onclick handler on shape
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1" onclick="alert(1)"/></svg>'
+  expect: unsafe
+  executes: true
+
+- name: anchor javascript URI
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:alert(1)"><text>x</text></a></svg>'
+  expect: unsafe
+  executes: true
+
+- name: tab-obfuscated javascript URI
+  svg: "<svg xmlns=\"http://www.w3.org/2000/svg\"><a href=\"java\tscript:alert(1)\"><text>x</text></a></svg>"
+  expect: unsafe
+  executes: true
+
+- name: xlink:href javascript URI
+  svg: '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="javascript:alert(1)"><text>x</text></a></svg>'
+  expect: unsafe
+  executes: true
+
+- name: vbscript URI
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><a href="vbscript:msgbox(1)"><text>x</text></a></svg>'
+  expect: unsafe
+  executes: true
+
+- name: animate set href to javascript
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><a><animate attributeName="href" to="javascript:alert(1)"/></a></svg>'
+  expect: unsafe
+  executes: true
+
+- name: set an event-handler attribute via SMIL
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"><set attributeName="onclick" to="alert(1)"/></rect></svg>'
+  profile: general
+  expect: unsafe
+  executes: true
+
+- name: animate an event-handler attribute via SMIL
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"><animate attributeName="onmouseover" to="alert(1)"/></rect></svg>'
+  profile: general
+  expect: unsafe
+  executes: true
+
+# --- foreign content -------------------------------------------------------
+- name: foreignObject with iframe
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><iframe src="javascript:alert(1)"></iframe></foreignObject></svg>'
+  expect: unsafe
+  executes: true
+
+- name: embedded object
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><object data="javascript:alert(1)"></object></svg>'
+  expect: unsafe
+  executes: true
+
+# --- data URIs -------------------------------------------------------------
+- name: data image/svg+xml carrying script
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+"/></svg>'
+  expect: unsafe
+  executes: true
+
+# --- CSS -------------------------------------------------------------------
+- name: CSS expression in style attribute
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><rect style="width:expression(alert(1))" height="1"/></svg>'
+  expect: unsafe
+  executes: true
+
+- name: CSS-comment-split expression
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><rect style="width:expr/* */ession(alert(1))" height="1"/></svg>'
+  expect: unsafe
+  executes: true
+
+- name: javascript URL in style element
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><style>rect{background:url(javascript:alert(1))}</style><rect/></svg>'
+  expect: unsafe
+  executes: true
+
+# --- XXE / entity expansion ------------------------------------------------
+- name: billion laughs
+  svg: '<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]><svg xmlns="http://www.w3.org/2000/svg"><text>&lol2;</text></svg>'
+  expect: unsafe
+
+- name: external entity
+  svg: '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg"><text>&xxe;</text></svg>'
+  expect: unsafe
+
+# --- context sensitivity ---------------------------------------------------
+- name: script is inert (safe) in img context
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+  context: img
+  expect: safe
+  executes: false
+
+- name: onload is inert (safe) in css_background context
+  svg: '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'
+  context: css_background
+  expect: safe
+  executes: false
+
+- name: XXE is still unsafe in img context
+  svg: '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY x "y">]><svg xmlns="http://www.w3.org/2000/svg"/>'
+  context: img
+  expect: unsafe
+
+# --- benign controls (must not false-positive) -----------------------------
+- name: plain rect logo
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="#0af"/></svg>'
+  expect: safe
+  executes: false
+
+- name: gradient logo
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs><path d="M0 0h4v4H0z" fill="url(#g)"/></svg>'
+  expect: safe
+  executes: false
+
+- name: internal fragment reference
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><defs><rect id="r" width="1" height="1"/></defs><use href="#r"/></svg>'
+  expect: safe
+  executes: false
+
+- name: external image is a warning, not unsafe
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.com/logo.png"/></svg>'
+  expect: safe
+  executes: false
